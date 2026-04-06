@@ -23,6 +23,7 @@ import {
   getCanonicalName,
   getMarketingNameForModel,
 } from '../utils/model/model.js'
+import { resolveMyApiRuntimeConfig } from '../services/my-api/runtime.js'
 import { getSkillToolCommands } from 'src/commands.js'
 import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
 import { getOutputStyleConfig } from './outputStyles.js'
@@ -113,6 +114,11 @@ export const CLAUDE_CODE_DOCS_MAP_URL =
  */
 export const SYSTEM_PROMPT_DYNAMIC_BOUNDARY =
   '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__'
+
+const ISSUES_EXPLAINER =
+  typeof MACRO !== 'undefined' && MACRO.ISSUES_EXPLAINER
+    ? MACRO.ISSUES_EXPLAINER
+    : 'run /bug to report issues'
 
 // @[MODEL LAUNCH]: Update the latest frontier model.
 const FRONTIER_MODEL_NAME = 'Claude Opus 4.6'
@@ -215,7 +221,7 @@ function getSimpleDoingTasksSection(): string {
 
   const userHelpSubitems = [
     `/help: Get help with using Claude Code`,
-    `To give feedback, users should ${MACRO.ISSUES_EXPLAINER}`,
+    `To give feedback, users should ${ISSUES_EXPLAINER}`,
   ]
 
   const items = [
@@ -609,6 +615,11 @@ export async function computeEnvInfo(
 ): Promise<string> {
   const [isGit, unameSR] = await Promise.all([getIsGit(), getUnameSR()])
 
+  const myApiRuntime = resolveMyApiRuntimeConfig(getInitialSettings().myApi)
+  const effectiveModelId = myApiRuntime.enabled
+    ? (myApiRuntime.model ?? myApiRuntime.defaultModel ?? modelId)
+    : modelId
+
   // Undercover: keep ALL model names/IDs out of the system prompt so nothing
   // internal can leak into public commits/PRs. This includes the public
   // FRONTIER_MODEL_* constants — if those ever point at an unannounced model,
@@ -620,6 +631,8 @@ export async function computeEnvInfo(
   let modelDescription = ''
   if (process.env.USER_TYPE === 'ant' && isUndercover()) {
     // suppress
+  } else if (myApiRuntime.enabled) {
+    modelDescription = `You are powered by the model ${effectiveModelId} (via ${myApiRuntime.providerId} provider).`
   } else {
     const marketingName = getMarketingNameForModel(modelId)
     modelDescription = marketingName
@@ -632,7 +645,7 @@ export async function computeEnvInfo(
       ? `Additional working directories: ${additionalWorkingDirectories.join(', ')}\n`
       : ''
 
-  const cutoff = getKnowledgeCutoff(modelId)
+  const cutoff = getKnowledgeCutoff(effectiveModelId)
   const knowledgeCutoffMessage = cutoff
     ? `\n\nAssistant knowledge cutoff is ${cutoff}.`
     : ''
@@ -654,11 +667,19 @@ export async function computeSimpleEnvInfo(
 ): Promise<string> {
   const [isGit, unameSR] = await Promise.all([getIsGit(), getUnameSR()])
 
+  const myApiRuntime = resolveMyApiRuntimeConfig(getInitialSettings().myApi)
+  const isMyApiActive = myApiRuntime.enabled
+  const effectiveModelId = isMyApiActive
+    ? (myApiRuntime.model ?? myApiRuntime.defaultModel ?? modelId)
+    : modelId
+
   // Undercover: strip all model name/ID references. See computeEnvInfo.
   // DCE: inline the USER_TYPE check at each site — do NOT hoist to a const.
   let modelDescription: string | null = null
   if (process.env.USER_TYPE === 'ant' && isUndercover()) {
     // suppress
+  } else if (isMyApiActive) {
+    modelDescription = `You are powered by the model ${effectiveModelId} (via ${myApiRuntime.providerId} provider).`
   } else {
     const marketingName = getMarketingNameForModel(modelId)
     modelDescription = marketingName
@@ -666,7 +687,7 @@ export async function computeSimpleEnvInfo(
       : `You are powered by the model ${modelId}.`
   }
 
-  const cutoff = getKnowledgeCutoff(modelId)
+  const cutoff = getKnowledgeCutoff(effectiveModelId)
   const knowledgeCutoffMessage = cutoff
     ? `Assistant knowledge cutoff is ${cutoff}.`
     : null
@@ -693,13 +714,17 @@ export async function computeSimpleEnvInfo(
     knowledgeCutoffMessage,
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
-      : `The most recent Claude model family is Claude 4.5/4.6. Model IDs — Opus 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.opus}', Sonnet 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.sonnet}', Haiku 4.5: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.haiku}'. When building AI applications, default to the latest and most capable Claude models.`,
+      : isMyApiActive
+        ? null
+        : `The most recent Claude model family is Claude 4.5/4.6. Model IDs — Opus 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.opus}', Sonnet 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.sonnet}', Haiku 4.5: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.haiku}'. When building AI applications, default to the latest and most capable Claude models.`,
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
       : `Claude Code is available as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).`,
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
-      : `Fast mode for Claude Code uses the same ${FRONTIER_MODEL_NAME} model with faster output. It does NOT switch to a different model. It can be toggled with /fast.`,
+      : isMyApiActive
+        ? null
+        : `Fast mode for Claude Code uses the same ${FRONTIER_MODEL_NAME} model with faster output. It does NOT switch to a different model. It can be toggled with /fast.`,
   ].filter(item => item !== null)
 
   return [

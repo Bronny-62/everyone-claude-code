@@ -87,12 +87,14 @@ function createStderrLogger(): ClientOptions['logger'] {
 
 export async function getAnthropicClient({
   apiKey,
+  baseURL,
   maxRetries,
   model,
   fetchOverride,
   source,
 }: {
   apiKey?: string
+  baseURL?: string
   maxRetries: number
   model?: string
   fetchOverride?: ClientOptions['fetch']
@@ -303,6 +305,7 @@ export async function getAnthropicClient({
     authToken: isClaudeAISubscriber()
       ? getClaudeAIOAuthTokens()?.accessToken
       : undefined,
+    ...(baseURL ? { baseURL } : {}),
     // Set baseURL from OAuth config when using staging OAuth
     ...(process.env.USER_TYPE === 'ant' &&
     isEnvTruthy(process.env.USE_STAGING_OAUTH)

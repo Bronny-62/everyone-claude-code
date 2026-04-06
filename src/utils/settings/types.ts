@@ -376,6 +376,149 @@ export const SettingsSchema = lazySchema(() =>
         .string()
         .optional()
         .describe('Override the default model used by Claude Code'),
+      myApi: z
+        .object({
+          enabled: z
+            .boolean()
+            .optional()
+            .describe('Enable custom my-api provider selection pipeline'),
+          providerId: z
+            .enum([
+              'anthropic',
+              'anthropic-vertex',
+              'openai',
+              'azure-openai',
+              'moonshot',
+              'kimi',
+              'kimi-coding',
+              'zai',
+              'minimax',
+              'deepseek',
+              'xai',
+              'xiaomi',
+              'volcengine',
+              'byteplus',
+              'qianfan',
+              'modelstudio',
+              'nvidia',
+              'together',
+              'huggingface',
+              'chutes',
+              'venice',
+              'google',
+              'bedrock',
+              'github-copilot',
+              'ollama',
+              'openrouter',
+              'groq',
+              'mistral',
+              'litellm',
+              'vllm',
+              'sglang',
+              'kilocode',
+              'synthetic',
+              'custom',
+            ])
+            .optional()
+            .describe('Selected provider preset for /my-api'),
+          apiFamily: z
+            .enum([
+              'openai-completions',
+              'openai-responses',
+              'openai-codex-responses',
+              'azure-openai-responses',
+              'anthropic-messages',
+              'google-generative-ai',
+              'github-copilot',
+              'bedrock-converse-stream',
+              'ollama',
+            ])
+            .optional()
+            .describe('Underlying API protocol family used by my-api'),
+          model: z
+            .string()
+            .optional()
+            .describe('Provider-specific model override for my-api'),
+          baseUrl: z
+            .string()
+            .optional()
+            .describe('Provider base URL override for my-api'),
+          apiKey: z
+            .string()
+            .optional()
+            .describe('Raw API key for my-api provider'),
+          apiKeyEnv: z
+            .string()
+            .optional()
+            .describe('Environment variable name for API key resolution'),
+          response: z
+            .object({
+              mode: z
+                .enum(['disabled', 'json_object', 'json_schema'])
+                .optional()
+                .describe('Structured response mode for my-api'),
+              strictJson: z
+                .boolean()
+                .optional()
+                .describe('When true, enforce strict schema output if supported'),
+              jsonSchemaName: z
+                .string()
+                .optional()
+                .describe('Schema name when mode is json_schema'),
+              jsonSchema: z
+                .record(z.string(), z.unknown())
+                .optional()
+                .describe('JSON schema payload when mode is json_schema'),
+            })
+            .optional()
+            .describe('Structured response configuration for my-api'),
+          compat: z
+            .object({
+              parallelToolCalls: z.boolean().optional(),
+              requiresOpenAIToolPayload: z.boolean().optional(),
+              maxTokensField: z
+                .enum(['max_tokens', 'max_completion_tokens'])
+                .optional(),
+              thinkingFormat: z
+                .enum([
+                  'none',
+                  'reasoning',
+                  'reasoning_effort',
+                  'openrouter',
+                  'qwen-chat-template',
+                ])
+                .optional(),
+              supportsStrictMode: z.boolean().optional(),
+              supportsStreamingUsage: z.boolean().optional(),
+              requiresToolResultName: z.boolean().optional(),
+              requiresAssistantAfterToolResult: z.boolean().optional(),
+              unsupportedToolSchemaKeywords: z.array(z.string()).optional(),
+              anthropicToolSchemaMode: z
+                .enum(['native', 'openai-functions'])
+                .optional(),
+              anthropicToolChoiceMode: z
+                .enum(['native', 'openai-string-modes'])
+                .optional(),
+              openAiPayloadNormalizationMode: z
+                .enum(['default', 'moonshot-thinking'])
+                .optional(),
+              preserveAnthropicThinkingSignatures: z.boolean().optional(),
+              toolSchemaProfile: z.string().optional(),
+              toolCallArgumentsEncoding: z.string().optional(),
+              stripToolStrictFlag: z.boolean().optional(),
+              stripReasoningControls: z.boolean().optional(),
+              toolStream: z.boolean().optional(),
+              authHeaderMode: z
+                .enum(['bearer', 'api-key', 'x-goog-api-key', 'none'])
+                .optional(),
+              azureDeployment: z.string().optional(),
+              azureApiVersion: z.string().optional(),
+            })
+            .optional()
+            .describe('Compatibility toggles for protocol conversion'),
+        })
+        .optional()
+        .describe('my-api configuration managed by /my-api command'),
       // Enterprise allowlist of models
       availableModels: z
         .array(z.string())

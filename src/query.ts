@@ -5,6 +5,7 @@ import type {
 } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
 import { FallbackTriggeredError } from './services/api/withRetry.js'
+import { resolveMyApiRuntimeConfig } from './services/my-api/runtime.js'
 import {
   calculateTokenWarningState,
   isAutoCompactEnabled,
@@ -667,7 +668,12 @@ async function* queryLoop(
                 const appState = toolUseContext.getAppState()
                 return appState.toolPermissionContext
               },
-              model: currentModel,
+              model: (() => {
+                const myApiRuntime = resolveMyApiRuntimeConfig(appState.settings.myApi)
+                return myApiRuntime.enabled && myApiRuntime.model
+                  ? myApiRuntime.model
+                  : currentModel
+              })(),
               ...(config.gates.fastModeEnabled && {
                 fastMode: appState.fastMode,
               }),
@@ -704,6 +710,7 @@ async function* queryLoop(
                   }),
                 },
               }),
+              myApiConfig: appState.settings.myApi,
             },
           })) {
             // We won't use the tool_calls from the first attempt

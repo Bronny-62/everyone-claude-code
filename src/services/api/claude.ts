@@ -74,6 +74,7 @@ import { computeFingerprintFromMessages } from '../../utils/fingerprint.js'
 import { captureAPIRequest, logError } from '../../utils/log.js'
 import {
   createAssistantAPIErrorMessage,
+  createAssistantMessage,
   createUserMessage,
   ensureToolResultPairing,
   normalizeContentFromAPI,
@@ -100,6 +101,17 @@ import {
   extractQuotaStatusFromHeaders,
 } from '../claudeAiLimits.js'
 import { getAPIContextManagement } from '../compact/apiMicrocompact.js'
+import { applyMyApiRequestPayloadCompatibility } from '../my-api/requestPayloadCompat.js'
+import { mergeOutputConfigWithResponseMode } from '../my-api/response-format.js'
+import {
+  executeOpenAICompatRequest,
+  shouldUseOpenAICompatTransport,
+} from '../my-api/openaiCompatTransport.js'
+import {
+  getMyApiAnthropicBridgeFromRuntime,
+  resolveMyApiRuntimeConfig,
+} from '../my-api/runtime.js'
+import type { MyApiRuntimeConfig, MyApiSettings } from '../my-api/types.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const autoModeStateModule = feature('TRANSCRIPT_CLASSIFIER')
@@ -704,6 +716,7 @@ export type Options = {
   // so the model can pace itself. `remaining` is computed by the caller
   // (query.ts decrements across the agentic loop).
   taskBudget?: { total: number; remaining?: number }
+  myApiConfig?: MyApiSettings
 }
 
 export async function queryModelWithoutStreaming({
@@ -820,6 +833,7 @@ export async function* executeNonStreamingRequest(
     model: string
     fetchOverride?: Options['fetchOverride']
     source: string
+    myApiRuntime: MyApiRuntimeConfig
   },
   retryOptions: {
     model: string
@@ -843,6 +857,10 @@ export async function* executeNonStreamingRequest(
   const generator = withRetry(
     () =>
       getAnthropicClient({
+        apiKey: clientOptions.myApiRuntime.resolvedApiKey,
+        baseURL: clientOptions.myApiRuntime.enabled
+          ? clientOptions.myApiRuntime.baseUrl
+          : undefined,
         maxRetries: 0,
         model: clientOptions.model,
         fetchOverride: clientOptions.fetchOverride,
@@ -1265,6 +1283,13 @@ async function* queryModel(
   queryCheckpoint('query_message_normalization_start')
   let messagesForAPI = normalizeMessagesForAPI(messages, filteredTools)
   queryCheckpoint('query_message_normalization_end')
+  const myApiRuntime = resolveMyApiRuntimeConfig(options.myApiConfig)
+  if (myApiRuntime.enabled && myApiRuntime.warnings.length > 0) {
+    logForDebugging(
+      `[my-api] ${myApiRuntime.warnings.join(' | ')}`,
+      { level: 'warn' },
+    )
+  }
 
   // Model-specific post-processing: strip tool-search-specific fields if the
   // selected model doesn't support tool search.
@@ -1555,6 +1580,7 @@ async function* queryModel(
           ]
         : []
     const extraBodyParams = getExtraBodyParams(bedrockBetas)
+    const myApiBridge = getMyApiAnthropicBridgeFromRuntime(myApiRuntime)
 
     const outputConfig: BetaOutputConfig = {
       ...((extraBodyParams.output_config as BetaOutputConfig) ?? {}),
@@ -1576,14 +1602,28 @@ async function* queryModel(
 
     // Merge outputFormat into extraBodyParams.output_config alongside effort
     // Requires structured-outputs beta header per SDK (see parse() in messages.mjs)
-    if (options.outputFormat && !('format' in outputConfig)) {
-      outputConfig.format = options.outputFormat as BetaJSONOutputFormat
+    const mergedOutputFormat = options.outputFormat ?? myApiBridge.outputFormat
+    if (mergedOutputFormat && !('format' in outputConfig)) {
+      outputConfig.format = mergedOutputFormat as BetaJSONOutputFormat
       // Add beta header if not already present and provider supports it
       if (
-        modelSupportsStructuredOutputs(options.model) &&
+        (myApiRuntime.enabled || modelSupportsStructuredOutputs(options.model)) &&
         !betasParams.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
       ) {
         betasParams.push(STRUCTURED_OUTPUTS_BETA_HEADER)
+      }
+    }
+    const mergedOutputConfig = mergeOutputConfigWithResponseMode(
+      outputConfig,
+      myApiRuntime.response,
+      myApiRuntime.compat,
+    )
+
+    // my-api can append provider-specific body fields without overriding explicit
+    // user-provided CLAUDE_CODE_EXTRA_BODY keys.
+    for (const [k, v] of Object.entries(myApiBridge.extraBody)) {
+      if (!(k in extraBodyParams)) {
+        ;(extraBodyParams as Record<string, unknown>)[k] = v
       }
     }
 
@@ -1696,7 +1736,7 @@ async function* queryModel(
 
     lastRequestBetas = betasParams
 
-    return {
+    const params: BetaMessageStreamParams = {
       model: normalizeModelStringForAPI(options.model),
       messages: addCacheBreakpoints(
         messagesForAPI,
@@ -1721,11 +1761,14 @@ async function* queryModel(
           context_management: contextManagement,
         }),
       ...extraBodyParams,
-      ...(Object.keys(outputConfig).length > 0 && {
-        output_config: outputConfig,
+      ...(Object.keys(mergedOutputConfig).length > 0 && {
+        output_config: mergedOutputConfig,
       }),
       ...(speed !== undefined && { speed }),
     }
+
+    // Apply openclaw-style provider payload compatibility locally before send.
+    return applyMyApiRequestPayloadCompatibility(params, myApiRuntime)
   }
 
   // Compute log scalars synchronously so the fire-and-forget .then() closure
@@ -1775,9 +1818,67 @@ async function* queryModel(
 
   try {
     queryCheckpoint('query_client_creation_start')
+    if (shouldUseOpenAICompatTransport(myApiRuntime)) {
+      attemptNumber = 1
+      start = Date.now()
+      attemptStartTimes.push(start)
+      queryCheckpoint('query_client_creation_end')
+
+      const params = paramsFromContext({
+        model: options.model,
+        thinkingConfig,
+        ...(isFastModeEnabled() ? { fastMode: isFastMode } : {}),
+      })
+      captureAPIRequest(params, options.querySource)
+      maxOutputTokens = params.max_tokens
+
+      queryCheckpoint('query_api_request_sent')
+      if (!options.agentId) {
+        headlessProfilerCheckpoint('api_request_sent')
+      }
+
+      const openAIResult = await executeOpenAICompatRequest({
+        request: params,
+        runtime: myApiRuntime,
+        signal,
+        fetchOverride: options.fetchOverride,
+      })
+
+      ttftMs = Date.now() - start
+      queryCheckpoint('query_response_headers_received')
+      streamRequestId = openAIResult.requestId
+      responseHeaders = openAIResult.headers
+      usage = openAIResult.usage
+      stopReason = openAIResult.stopReason
+
+      const assistantMessage = createAssistantMessage({
+        content: normalizeContentFromAPI(
+          openAIResult.content,
+          tools,
+          options.agentId,
+          myApiRuntime,
+        ),
+        usage,
+      })
+      assistantMessage.message.model = openAIResult.model || options.model
+      assistantMessage.message.stop_reason = stopReason
+      assistantMessage.requestId = openAIResult.requestId
+
+      newMessages.push(assistantMessage)
+      costUSD += addToTotalSessionCost(
+        calculateUSDCost(resolvedModel, usage),
+        usage,
+        options.model,
+      )
+      yield assistantMessage
+      return
+    }
+
     const generator = withRetry(
       () =>
         getAnthropicClient({
+          apiKey: myApiRuntime.resolvedApiKey,
+          baseURL: myApiRuntime.enabled ? myApiRuntime.baseUrl : undefined,
           maxRetries: 0, // Disabled auto-retry in favor of manual implementation
           model: options.model,
           fetchOverride: options.fetchOverride,
@@ -2196,6 +2297,7 @@ async function* queryModel(
                   [contentBlock] as BetaContentBlock[],
                   tools,
                   options.agentId,
+                  myApiRuntime,
                 ),
               },
               requestId: streamRequestId ?? undefined,
@@ -2549,7 +2651,11 @@ async function* queryModel(
           : 'other') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
       const result = yield* executeNonStreamingRequest(
-        { model: options.model, source: options.querySource },
+        {
+          model: options.model,
+          source: options.querySource,
+          myApiRuntime,
+        },
         {
           model: options.model,
           fallbackModel: options.fallbackModel,
@@ -2575,6 +2681,7 @@ async function* queryModel(
             result.content,
             tools,
             options.agentId,
+            myApiRuntime,
           ),
         },
         requestId: streamRequestId ?? undefined,
@@ -2648,7 +2755,11 @@ async function* queryModel(
       try {
         // Fall back to non-streaming mode
         const result = yield* executeNonStreamingRequest(
-          { model: options.model, source: options.querySource },
+          {
+            model: options.model,
+            source: options.querySource,
+            myApiRuntime,
+          },
           {
             model: options.model,
             fallbackModel: options.fallbackModel,
@@ -2672,6 +2783,7 @@ async function* queryModel(
               result.content,
               tools,
               options.agentId,
+              myApiRuntime,
             ),
           },
           requestId: streamRequestId ?? undefined,

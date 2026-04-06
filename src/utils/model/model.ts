@@ -21,7 +21,8 @@ import {
 import { isEnvTruthy } from '../envUtils.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpus46CostTier } from '../modelCost.js'
-import { getSettings_DEPRECATED } from '../settings/settings.js'
+import { getSettings_DEPRECATED, getInitialSettings } from '../settings/settings.js'
+import { resolveMyApiRuntimeConfig } from '../../services/my-api/runtime.js'
 import type { PermissionMode } from '../permissions/PermissionMode.js'
 import { getAPIProvider } from './providers.js'
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
@@ -331,7 +332,23 @@ export function isOpus1mMergeEnabled(): boolean {
   return true
 }
 
+/**
+ * When my-api is enabled with a custom model, return that model name
+ * so the TUI and other display surfaces show the actual model in use.
+ */
+function getMyApiModelDisplayName(): string | null {
+  const myApi = getInitialSettings().myApi
+  if (!myApi || myApi.enabled === false) return null
+  const runtime = resolveMyApiRuntimeConfig(myApi)
+  if (!runtime.enabled) return null
+  return runtime.model ?? runtime.defaultModel ?? null
+}
+
 export function renderModelSetting(setting: ModelName | ModelAlias): string {
+  const myApiModel = getMyApiModelDisplayName()
+  if (myApiModel) {
+    return myApiModel
+  }
   if (setting === 'opusplan') {
     return 'Opus Plan'
   }
@@ -393,6 +410,10 @@ function maskModelCodename(baseName: string): string {
 }
 
 export function renderModelName(model: ModelName): string {
+  const myApiModel = getMyApiModelDisplayName()
+  if (myApiModel) {
+    return myApiModel
+  }
   const publicName = getPublicModelDisplayName(model)
   if (publicName) {
     return publicName

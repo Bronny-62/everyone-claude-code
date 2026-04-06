@@ -29,6 +29,8 @@ import {
   checkStatsigFeatureGate_CACHED_MAY_BE_STALE,
   getFeatureValue_CACHED_MAY_BE_STALE,
 } from '../services/analytics/growthbook.js'
+import { normalizeMyApiInputString } from '../services/my-api/responseAdapter.js'
+import type { MyApiRuntimeConfig } from '../services/my-api/types.js'
 import {
   getImageTooLargeErrorMessage,
   getPdfInvalidErrorMessage,
@@ -2652,6 +2654,7 @@ export function normalizeContentFromAPI(
   contentBlocks: BetaMessage['content'],
   tools: Tools,
   agentId?: AgentId,
+  myApiRuntime?: MyApiRuntimeConfig,
 ): BetaMessage['content'] {
   if (!contentBlocks) {
     return []
@@ -2674,19 +2677,23 @@ export function normalizeContentFromAPI(
         // TODO: This needs patching as recursive fields can still be stringified
         let normalizedInput: unknown
         if (typeof contentBlock.input === 'string') {
-          const parsed = safeParseJSON(contentBlock.input)
-          if (parsed === null && contentBlock.input.length > 0) {
+          const normalizedInputString = normalizeMyApiInputString(
+            contentBlock.input,
+            myApiRuntime,
+          )
+          const parsed = safeParseJSON(normalizedInputString)
+          if (parsed === null && normalizedInputString.length > 0) {
             // TET/FC-v3 diagnostic: the streamed tool input JSON failed to
             // parse. We fall back to {} which means downstream validation
             // sees empty input. The raw prefix goes to debug log only — no
             // PII-tagged proto column exists for it yet.
             logEvent('tengu_tool_input_json_parse_fail', {
               toolName: sanitizeToolNameForAnalytics(contentBlock.name),
-              inputLen: contentBlock.input.length,
+              inputLen: normalizedInputString.length,
             })
             if (process.env.USER_TYPE === 'ant') {
               logForDebugging(
-                `tool input JSON parse fail: ${contentBlock.input.slice(0, 200)}`,
+                `tool input JSON parse fail: ${normalizedInputString.slice(0, 200)}`,
                 { level: 'warn' },
               )
             }
@@ -2736,11 +2743,23 @@ export function normalizeContentFromAPI(
         return contentBlock
       case 'server_tool_use':
         if (typeof contentBlock.input === 'string') {
+          const normalizedInputString = normalizeMyApiInputString(
+            contentBlock.input,
+            myApiRuntime,
+          )
           return {
             ...contentBlock,
-            input: (safeParseJSON(contentBlock.input) ?? {}) as {
+            input: (safeParseJSON(normalizedInputString) ?? {}) as {
               [key: string]: unknown
             },
+          }
+        }
+        return contentBlock
+      case 'thinking':
+        if (myApiRuntime?.compat.preserveAnthropicThinkingSignatures === false) {
+          return {
+            ...contentBlock,
+            signature: '',
           }
         }
         return contentBlock
